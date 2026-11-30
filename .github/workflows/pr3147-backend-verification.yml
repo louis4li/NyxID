@@ -1,0 +1,12 @@
+name: PR 3151 backend verification
+on:
+  push:
+    branches:
+      - feature/3147-backend-verification-ecba78152
+permissions:
+  contents: read
+jobs:
+  backend:
+    uses: ./.github/workflows/backend-tests.yml
+    with:
+      coverage: false
