@@ -1,0 +1,9 @@
+name: PR 3151 backend validation
+on:
+  push:
+    branches: [feature/3151-backend-validation]
+permissions:
+  contents: read
+jobs:
+  backend:
+    uses: ./.github/workflows/backend-tests.yml
