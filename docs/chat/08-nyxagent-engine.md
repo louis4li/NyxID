@@ -3499,7 +3499,10 @@ on `TurnActivity`, `AssistantToolResult` (outside `data_encrypted`), and history
   `connection_unavailable / credential_unavailable`. An inactive provider
   directs the user to the administrator. Failed reads, decryption and uncertain
   refresh errors yield `transport_unreachable / provider_resolution_unavailable`
-  without reconnect guidance. Neither case carries a downstream status.
+  without reconnect guidance. Only a 4xx `invalid_grant` other than HTTP
+  408 or 429 retires the connection during required provider refresh.
+  Uncertain refresh failures leave its status unchanged and do not trigger
+  reconnect notifications. Neither case carries a downstream status.
   Optional providers and node-local injection retain their fallback behavior.
 - `operation` is the resolved published operation name (or `request` for generic
   proxy tools), subject to credential-shaped redaction and the 120-scalar

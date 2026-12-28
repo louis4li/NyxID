@@ -3514,13 +3514,11 @@ async fn refresh_provider_token_with_runtime(
     }
 
     let result = runtime
-        .run_while_renewed(db, &lease, async {
-            if required_mcp {
-                oauth_flow::refresh_provider_token(db, encryption_keys, &current, true).await
-            } else {
-                oauth_flow::refresh_oauth_token(db, encryption_keys, &current).await
-            }
-        })
+        .run_while_renewed(
+            db,
+            &lease,
+            oauth_flow::refresh_provider_token(db, encryption_keys, &current, required_mcp),
+        )
         .await;
     if let Err(error) = LeaseStore::release(db, &lease).await {
         tracing::warn!(lease_name = %lease.name, error = %error, "Failed to release OAuth refresh lease");
@@ -3696,6 +3694,11 @@ async fn materialize_active_provider_token(
                         });
                     }
                     Err(error @ AppError::Conflict(_)) => return Err(error),
+                    // Never publish a reconnect notification for an uncertain
+                    // refresh of a previously expired legacy token.
+                    Err(e) if required_mcp && !matches!(e, AppError::CredentialUnavailable(_)) => {
+                        return Err(e);
+                    }
                     Err(e) => {
                         if let Err(transition_error) =
                             transition_legacy_keys_from_stored_token_state(db, &token, notifier)

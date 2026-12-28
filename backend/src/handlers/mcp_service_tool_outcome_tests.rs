@@ -1554,10 +1554,20 @@ async fn required_provider_chat_mcp_distinguishes_connection_refresh_and_argumen
         .expect(1)
         .mount(&upstream)
         .await;
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
     Mock::given(method("POST"))
         .and(path("/token"))
-        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"error":"private-canary"})))
-        .expect(1)
+        .respond_with(move |_: &wiremock::Request| {
+            let (status, code) = match attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => (503, "invalid_grant"),
+                1 => (400, "temporarily_unavailable"),
+                2 => (400, "private-canary"),
+                _ => (400, "invalid_grant"),
+            };
+            ResponseTemplate::new(status)
+                .set_body_json(json!({"error":code,"error_description":"private-canary"}))
+        })
+        .expect(4)
         .mount(&upstream)
         .await;
     let mut service = test_auto_connected_catalog_service();
@@ -1681,25 +1691,43 @@ async fn required_provider_chat_mcp_distinguishes_connection_refresh_and_argumen
         )
         .await
         .unwrap();
-    let temporary = invoke(valid.clone()).await;
-    check(
-        &temporary,
-        "transport_unreachable",
-        "provider_resolution_unavailable",
+    for _ in 0..3 {
+        let temporary = invoke(valid.clone()).await;
+        check(
+            &temporary,
+            "transport_unreachable",
+            "provider_resolution_unavailable",
+        );
+        let text = temporary["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Try again later") && !text.to_lowercase().contains("connect"));
+        assert_eq!(
+            tokens
+                .count_documents(doc! {"_id":&id,"status":"active"})
+                .await
+                .unwrap(),
+            1
+        );
+    }
+    let revoked = invoke(valid.clone()).await;
+    check(&revoked, "connection_unavailable", "credential_unavailable");
+    assert!(
+        revoked["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Reconnect")
     );
-    let text = temporary["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("Try again later") && !text.to_lowercase().contains("connect"));
     assert_eq!(
         tokens
-            .count_documents(doc! {"_id":&id,"status":"active"})
+            .count_documents(doc! {"_id":&id,"status":"refresh_failed"})
             .await
             .unwrap(),
         1
     );
+    // Simulate the new connection before the argument and dispatch controls.
     tokens
         .update_one(
             doc! {"_id":&id},
-            doc! {"$unset":{"expires_at":1,"refresh_token_encrypted":1}},
+            doc! {"$set":{"status":"active"},"$unset":{"expires_at":1,"refresh_token_encrypted":1,"error_message":1}},
         )
         .await
         .unwrap();
@@ -1711,14 +1739,14 @@ async fn required_provider_chat_mcp_distinguishes_connection_refresh_and_argumen
             .unwrap()
             .contains("number")
     );
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 4);
     let ok = invoke(valid).await;
     assert_eq!(ok["isError"], false, "{ok}");
     assert_eq!(
         ok["structuredContent"]["nyxid_service_outcome"]["downstream_status"],
         200
     );
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 5);
     upstream.verify().await;
     server.abort();
 }

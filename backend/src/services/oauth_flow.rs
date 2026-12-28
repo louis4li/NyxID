@@ -309,6 +309,7 @@ pub(crate) mod refresh;
 ///
 /// Uses a dedicated no-redirect HTTP client (SEC-H2) and truncates error
 /// bodies before storing (SEC-M5).
+#[cfg(test)]
 pub async fn refresh_oauth_token(
     db: &mongodb::Database,
     encryption_keys: &EncryptionKeys,
@@ -395,15 +396,6 @@ pub(super) async fn refresh_provider_token(
     )
     .await?;
 
-    // The legacy provider store marks every HTTP refusal terminal. Do not
-    // turn an outage into a reconnect prompt on the next required MCP call.
-    if required_mcp
-        && (status.is_server_error()
-            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || status == reqwest::StatusCode::REQUEST_TIMEOUT)
-    {
-        return Err(AppError::ProviderResolutionUnavailable);
-    }
     let tokens = match entry.interpret(status, &response_body)? {
         Reply::Tokens(tokens) => tokens,
         Reply::Transient => {
@@ -412,6 +404,21 @@ pub(super) async fn refresh_provider_token(
             )));
         }
         Reply::Rejected { diagnostic, error } => {
+            // Only a definitive grant refusal can retire this connection.
+            // A transient or unknown rejection must stay retryable, including
+            // on subsequent calls. Preserve the legacy policy for other users.
+            if required_mcp
+                && (!status.is_client_error()
+                    || matches!(
+                        status,
+                        reqwest::StatusCode::REQUEST_TIMEOUT
+                            | reqwest::StatusCode::TOO_MANY_REQUESTS
+                    )
+                    || super::provider_diagnostics::response_code(&response_body)
+                        != "invalid_grant")
+            {
+                return Err(AppError::ProviderResolutionUnavailable);
+            }
             let now = Utc::now();
             let update = db
                 .collection::<UserProviderToken>(COLLECTION_NAME)
@@ -435,10 +442,7 @@ pub(super) async fn refresh_provider_token(
                 ));
             }
 
-            if required_mcp
-                && status.is_client_error()
-                && super::provider_diagnostics::response_code(&response_body) == "invalid_grant"
-            {
+            if required_mcp {
                 return Err(AppError::CredentialUnavailable(
                     "Provider authorization expired or was revoked. Reconnect your account.".into(),
                 ));
